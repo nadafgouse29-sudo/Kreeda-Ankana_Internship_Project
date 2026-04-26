@@ -1,0 +1,90 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // --- Helper for Ground ---
+    match /grounds/{groundId} {
+      allow read: if true; // Publicly viewable
+      allow write: if false; // Only admin can edit grounds (system-only for now)
+    }
+
+    // --- Helper for Bookings ---
+    function isValidBooking(data) {
+      return data.groundId is string &&
+             data.startTime is timestamp &&
+             data.endTime is timestamp &&
+             data.bookedBy == request.auth.uid;
+    }
+
+    match /bookings/{bookingId} {
+      allow read: if true;
+      allow create: if isSignedIn() && isValidBooking(request.resource.data);
+      allow delete: if isOwner(resource.data.bookedBy);
+    }
+
+    // --- Helper for Teams ---
+    function isValidTeam(data) {
+      return data.name is string && data.name.size() <= 100 &&
+             data.village is string && data.village.size() <= 100;
+    }
+
+    match /teams/{teamId} {
+      allow read: if true;
+      allow create: if isSignedIn() && isValidTeam(request.resource.data);
+      allow update: if isSignedIn() && (
+        request.resource.data.captainId == request.auth.uid || 
+        resource.data.captainId == request.auth.uid
+      );
+    }
+
+    // --- Helper for Challenges ---
+    function isValidChallenge(data) {
+      return data.posterId == request.auth.uid &&
+             data.message is string && data.message.size() <= 500 &&
+             data.status in ['open', 'accepted', 'cancelled'];
+    }
+
+    match /challenges/{challengeId} {
+      allow read: if true;
+      allow create: if isSignedIn() && isValidChallenge(request.resource.data);
+      allow update: if isSignedIn() && (
+        isOwner(resource.data.posterId) || 
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) && request.resource.data.status == 'accepted')
+      );
+      allow delete: if isOwner(resource.data.posterId);
+
+      match /replies/{replyId} {
+        allow read: if true;
+        allow create: if isSignedIn() && request.resource.data.posterId == request.auth.uid;
+      }
+    }
+
+    // --- Helper for Results ---
+    match /results/{resultId} {
+      allow read: if true;
+      allow create: if isSignedIn(); // In a village app, anyone might post a result or verified captains
+    }
+
+    // --- Helper for Users ---
+    match /users/{userId} {
+      allow read: if true;
+      allow write: if isOwner(userId);
+    }
+  }
+}

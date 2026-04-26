@@ -1,0 +1,107 @@
+{
+  "entities": {
+    "Ground": {
+      "title": "Ground",
+      "description": "A sports ground in the village.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "location": { "type": "string" },
+        "availableSports": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["name"]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "A reservation for a ground slot.",
+      "type": "object",
+      "properties": {
+        "groundId": { "type": "string" },
+        "teamId": { "type": "string" },
+        "startTime": { "type": "string", "format": "date-time" },
+        "endTime": { "type": "string", "format": "date-time" },
+        "bookedBy": { "type": "string" },
+        "sport": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groundId", "startTime", "endTime", "bookedBy"]
+    },
+    "Team": {
+      "title": "Team",
+      "description": "A sports team from a village.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "village": { "type": "string" },
+        "slogan": { "type": "string" },
+        "captainId": { "type": "string" },
+        "members": { "type": "array", "items": { "type": "string" } },
+        "logoUrl": { "type": "string" }
+      },
+      "required": ["name", "village"]
+    },
+    "Challenge": {
+      "title": "Challenge",
+      "description": "A post looking for opponents.",
+      "type": "object",
+      "properties": {
+        "posterId": { "type": "string" },
+        "teamId": { "type": "string" },
+        "message": { "type": "string" },
+        "sport": { "type": "string" },
+        "scheduledAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["open", "accepted", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["posterId", "message", "status"]
+    },
+    "ChallengeReply": {
+      "title": "ChallengeReply",
+      "description": "A reply to a challenge post.",
+      "type": "object",
+      "properties": {
+        "posterId": { "type": "string" },
+        "teamId": { "type": "string" },
+        "message": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["posterId", "message"]
+    },
+    "MatchResult": {
+      "title": "MatchResult",
+      "description": "The result of a played match.",
+      "type": "object",
+      "properties": {
+        "groundId": { "type": "string" },
+        "teamA": { "type": "object", "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "score": { "type": "number" } } },
+        "teamB": { "type": "object", "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "score": { "type": "number" } } },
+        "winnerId": { "type": "string" },
+        "summary": { "type": "string" },
+        "sport": { "type": "string" },
+        "playedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamA", "teamB", "playedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Internal user data.",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "teamId": { "type": "string" },
+        "village": { "type": "string" }
+      }
+    }
+  },
+  "firestore": {
+    "/grounds": { "schema": "Ground", "description": "List of available grounds" },
+    "/bookings": { "schema": "Booking", "description": "Ground schedules" },
+    "/teams": { "schema": "Team", "description": "Registered teams" },
+    "/challenges": { "schema": "Challenge", "description": "Public match requests" },
+    "/challenges/{challengeId}/replies": { "schema": "ChallengeReply", "description": "Threaded replies to challenges" },
+    "/results": { "schema": "MatchResult", "description": "Public ledger of scores" },
+    "/users": { "schema": "UserProfile", "description": "User profiles" }
+  }
+}
