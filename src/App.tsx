@@ -131,7 +131,7 @@ export default function App() {
           />
           <NavItem
             icon={MessageSquare}
-            label="Feed"
+            label="Challenge"
             active={activeTab === Tab.CHALLENGES}
             onClick={() => setActiveTab(Tab.CHALLENGES)}
           />

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useState, useEffect } from 'react';
-import { db, auth } from '../lib/firebase';
+import { db, auth, handleFirestoreError, OperationType } from '../lib/firebase';
 import { collection, query, where, onSnapshot, addDoc, serverTimestamp, Timestamp, deleteDoc, doc } from 'firebase/firestore';
 import { format, addDays, startOfDay, endOfDay, eachHourOfInterval, isSameHour, isPast, isToday } from 'date-fns';
 import { Calendar as CalendarIcon, Clock, Users, X, Check, Loader2, Sparkles, Plus } from 'lucide-react';
@@ -9,8 +9,8 @@ import { cn, formatTime } from '../lib/utils';
 import { Booking } from '../types';
 
 const SLOTS = eachHourOfInterval({
-  start: new Date(0, 0, 0, 5, 0), // 5 AM
-  end: new Date(0, 0, 0, 22, 0)   // 10 PM
+  start: new Date(0, 0, 0, 6, 0),
+  end: new Date(0, 0, 0, 22, 0)
 });
 
 export default function GroundCalendar() {
@@ -19,7 +19,25 @@ export default function GroundCalendar() {
   const [loading, setLoading] = useState(true);
   const [isBookingModalOpen, setIsBookingModalOpen] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState<Date | null>(null);
+  const [duration, setDuration] = useState(2);
   const [sport, setSport] = useState('Cricket');
+  const [teamName, setTeamName] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [userTeam, setUserTeam] = useState<any>(null);
+
+  useEffect(() => {
+    if (auth.currentUser) {
+      const q = query(collection(db, 'teams'), where('captainId', '==', auth.currentUser.uid));
+      const unsubscribe = onSnapshot(q, (snapshot) => {
+        if (!snapshot.empty) {
+          const teamData = snapshot.docs[0].data();
+          setUserTeam({ id: snapshot.docs[0].id, ...teamData });
+          setTeamName(teamData.name);
+        }
+      });
+      return unsubscribe;
+    }
+  }, []);
 
   useEffect(() => {
     const start = startOfDay(selectedDate);
@@ -35,46 +53,85 @@ export default function GroundCalendar() {
       const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Booking));
       setBookings(data);
       setLoading(false);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'bookings');
     });
 
     return unsubscribe;
   }, [selectedDate]);
 
-  const handleBookSlot = async (slot: Date) => {
+  const handleBookSlot = async (slotId: Date) => {
+    const slot = new Date(selectedDate);
+    slot.setHours(slotId.getHours(), 0, 0, 0);
+
     if (isPast(slot) && !isToday(slot)) return;
     
     // Check if double booked
-    const isOccupied = bookings.some(b => isSameHour(b.startTime.toDate(), slot));
-    if (isOccupied) return;
+    const isOccupied = bookings.some(b => {
+      const bStart = b.startTime.toDate().getTime();
+      const bEnd = b.endTime.toDate().getTime();
+      const sStart = slot.getTime();
+      return sStart >= bStart && sStart < bEnd;
+    });
+
+    if (isOccupied) {
+      alert("This slot is already taken.");
+      return;
+    }
 
     setSelectedSlot(slot);
+    setTeamName(userTeam?.name || '');
+    setDuration(2);
     setIsBookingModalOpen(true);
   };
 
   const confirmBooking = async () => {
-    if (!selectedSlot || !auth.currentUser) return;
+    if (!selectedSlot || !auth.currentUser || !teamName.trim()) return;
 
+    // Check overlaps for entire duration
+    const slotStart = selectedSlot.getTime();
+    const slotEnd = slotStart + duration * 60 * 60 * 1000;
+
+    const hasOverlap = bookings.some(b => {
+      const bStart = b.startTime.toDate().getTime();
+      const bEnd = b.endTime.toDate().getTime();
+      return slotStart < bEnd && slotEnd > bStart;
+    });
+
+    if (hasOverlap) {
+      alert("Selected duration overlaps with an existing booking.");
+      return;
+    }
+
+    setIsSubmitting(true);
+    const path = 'bookings';
     try {
-      await addDoc(collection(db, 'bookings'), {
-        groundId: 'main-ground', // For now, single ground
-        teamId: 'unknown',
+      await addDoc(collection(db, path), {
+        groundId: 'main-ground', 
         startTime: Timestamp.fromDate(selectedSlot),
-        endTime: Timestamp.fromDate(new Date(selectedSlot.getTime() + 60 * 60 * 1000)),
+        endTime: Timestamp.fromDate(new Date(slotEnd)),
         bookedBy: auth.currentUser.uid,
-        userName: auth.currentUser.displayName,
+        userName: auth.currentUser.displayName || 'Unknown User',
+        teamName: teamName.trim(),
         sport,
         createdAt: serverTimestamp()
       });
       setIsBookingModalOpen(false);
     } catch (err) {
-      console.error(err);
-      alert("Booking failed. Check your permissions.");
+      handleFirestoreError(err, OperationType.CREATE, path);
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const cancelBooking = async (id: string) => {
     if (!confirm("Cancel this booking?")) return;
-    await deleteDoc(doc(db, 'bookings', id));
+    const path = `bookings/${id}`;
+    try {
+      await deleteDoc(doc(db, 'bookings', id));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
   };
 
   return (
@@ -107,7 +164,7 @@ export default function GroundCalendar() {
         <div className="p-6 border-b border-zinc-800 flex justify-between items-end bg-zinc-900/50">
           <div>
             <h3 className="text-4xl font-black uppercase italic leading-none">Schedule</h3>
-            <p className="text-xs text-zinc-500 font-mono mt-1 uppercase">Main Sports Complex - Village</p>
+            <p className="text-xs text-zinc-500 font-mono mt-1 uppercase">Main Sports Complex - Variable Blocks</p>
           </div>
           <div className="text-right">
             <p className="text-[10px] font-black text-orange-500 uppercase italic">Slots Open</p>
@@ -116,8 +173,19 @@ export default function GroundCalendar() {
         </div>
 
         <div className="divide-y divide-zinc-800">
-          {SLOTS.map((slot, i) => {
-            const booking = bookings.find(b => isSameHour(b.startTime.toDate(), slot));
+          {SLOTS.map((slotId, i) => {
+            const slot = new Date(selectedDate);
+            slot.setHours(slotId.getHours(), 0, 0, 0);
+            const slotTime = slot.getTime();
+            
+            // A slot is "occupied" if the current hourly marker falls within a booking's range
+            const booking = bookings.find(b => {
+              const bStart = b.startTime.toDate().getTime();
+              const bEnd = b.endTime.toDate().getTime();
+              return slotTime >= bStart && slotTime < bEnd;
+            });
+            
+            const isStartOfBooking = booking && isSameHour(booking.startTime.toDate(), slot);
             const past = isPast(slot) && !isToday(slot);
             const isMyBooking = booking?.bookedBy === auth.currentUser?.uid;
 
@@ -129,28 +197,41 @@ export default function GroundCalendar() {
                   past ? "opacity-30 grayscale" : "hover:bg-zinc-800/30"
                 )}
               >
-                <div className="w-20 pl-4 py-4 flex flex-col justify-center border-r border-zinc-800">
+                <div className="w-24 pl-4 py-4 flex flex-col justify-center border-r border-zinc-800 shrink-0">
                   <span className="text-xl font-black italic tracking-tighter text-zinc-400">{format(slot, 'HH:mm')}</span>
-                  <span className="text-[9px] text-zinc-600 font-mono uppercase font-bold italic">{format(slot, 'a')}</span>
                 </div>
 
-                <div className="flex-1 py-2 pr-4 flex items-center">
+                <div className="flex-1 py-1 pr-4 flex items-center">
                   {booking ? (
                     <motion.div 
                       initial={{ opacity: 0, x: -10 }}
                       animate={{ opacity: 1, x: 0 }}
                       className={cn(
-                        "w-full h-full p-4 transform transition-all",
-                        isMyBooking ? "bg-orange-500 text-black shadow-lg border-2 border-white -skew-y-1" : "bg-zinc-800 border-l-4 border-zinc-400"
+                        "w-full h-full p-4 transform transition-all relative overflow-hidden flex flex-col justify-center",
+                        isMyBooking ? "bg-orange-500 text-black shadow-lg border-2 border-white -skew-y-1" : "bg-zinc-800 border-l-4 border-zinc-400",
+                        !isStartOfBooking ? "border-t-2 border-dashed border-black/10" : ""
                       )}
                     >
-                      <div className="flex justify-between items-start h-full">
+                      <div className="flex justify-between items-start">
                         <div>
-                          <p className="text-[10px] font-mono font-bold uppercase opacity-60 leading-none mb-1">Booked by {booking.userName || 'Local Team'}</p>
-                          <p className="text-lg font-black uppercase italic leading-tight">{booking.sport}</p>
+                          {isStartOfBooking ? (
+                            <>
+                              <p className="text-[10px] font-mono font-black uppercase leading-none mb-1 text-black bg-white px-1.5 py-0.5 inline-block">
+                                {(booking as any).teamName || booking.userName || 'Local Team'}
+                              </p>
+                              <h4 className="text-xl font-black uppercase italic leading-tight">{booking.sport}</h4>
+                              <p className="text-[9px] font-bold opacity-60 uppercase mt-1 flex items-center gap-1">
+                                <Clock className="w-3 h-3" /> {format(booking.startTime.toDate(), 'HH:mm')} - {format(booking.endTime.toDate(), 'HH:mm')}
+                              </p>
+                            </>
+                          ) : (
+                            <div className="flex items-center gap-2 text-black/40 font-black italic uppercase text-xs">
+                              <span className="h-0.5 w-4 bg-black/20" /> Continuing Match <span className="h-0.5 w-4 bg-black/20" />
+                            </div>
+                          )}
                         </div>
-                        {isMyBooking && !past && (
-                          <button onClick={() => cancelBooking(booking.id)} className="p-1 hover:bg-black/20 rounded transition-colors">
+                        {isStartOfBooking && isMyBooking && !past && (
+                          <button onClick={() => cancelBooking(booking.id)} className="p-1.5 hover:bg-black/20 rounded-full transition-colors">
                             <X className="w-4 h-4" />
                           </button>
                         )}
@@ -159,11 +240,11 @@ export default function GroundCalendar() {
                   ) : (
                     !past && (
                       <button 
-                        onClick={() => handleBookSlot(slot)}
-                        className="w-full h-full flex items-center justify-center gap-2 text-xs font-black uppercase italic text-zinc-700 hover:text-orange-500 hover:border-orange-500 border border-dashed border-zinc-800 transition-all rounded"
+                        onClick={() => handleBookSlot(slotId)}
+                        className="w-full h-full flex items-center justify-center gap-2 text-xs font-black uppercase italic text-zinc-700 hover:text-orange-500 hover:border-orange-500 border-2 border-dashed border-zinc-800 transition-all rounded-lg py-4"
                       >
                         <Plus className="w-4 h-4" />
-                        Available Slot
+                        <span>Available Space</span>
                       </button>
                     )
                   )}
@@ -195,22 +276,57 @@ export default function GroundCalendar() {
               
               <div className="mb-6">
                 <span className="text-orange-500 font-bold uppercase tracking-widest text-xs">New Reservation</span>
-                <h2 className="text-3xl font-black italic uppercase tracking-tighter">Choose Your Game</h2>
+                <h2 className="text-3xl font-black italic uppercase tracking-tighter">Reserve Your Slot</h2>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 mb-8">
-                {['Cricket', 'Volleyball', 'Football', 'Kabaddi'].map(s => (
-                  <button
-                    key={s}
-                    onClick={() => setSport(s)}
-                    className={cn(
-                      "py-4 rounded-2xl border-2 transition-all font-bold uppercase tracking-tight",
-                      sport === s ? "border-orange-500 bg-orange-500/10 text-orange-500" : "border-zinc-800 text-zinc-500 hover:bg-zinc-800"
-                    )}
-                  >
-                    {s}
-                  </button>
-                ))}
+              <div className="mb-6">
+                <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest mb-2 block">Team Name</label>
+                <input 
+                  type="text"
+                  value={teamName}
+                  onChange={(e) => setTeamName(e.target.value)}
+                  placeholder="Enter your team name..."
+                  className="w-full bg-zinc-800 border-2 border-zinc-700 rounded-xl px-4 py-4 text-white font-bold focus:border-orange-500 outline-none transition-all italic"
+                />
+              </div>
+
+              <div className="mb-6">
+                <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest mb-2 block">Select Sport</label>
+                <div className="grid grid-cols-2 gap-3">
+                  {['Cricket', 'Volleyball', 'Football', 'Kabaddi'].map(s => (
+                    <button
+                      key={s}
+                      onClick={() => setSport(s)}
+                      className={cn(
+                        "py-4 rounded-2xl border-2 transition-all font-bold uppercase tracking-tight",
+                        sport === s ? "border-orange-500 bg-orange-500/10 text-orange-500" : "border-zinc-800 text-zinc-500 hover:bg-zinc-800"
+                      )}
+                    >
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="mb-6">
+                <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest mb-2 block">Booking Duration</label>
+                <div className="flex gap-2">
+                  {[1, 2, 3, 4, 6].map(h => (
+                    <button
+                      key={h}
+                      onClick={() => setDuration(h)}
+                      className={cn(
+                        "flex-1 py-3 rounded-xl border-2 transition-all font-black text-sm uppercase",
+                        duration === h ? "border-orange-500 bg-orange-500 text-black" : "border-zinc-800 text-zinc-500"
+                      )}
+                    >
+                      {h}h
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[9px] font-bold text-zinc-600 mt-2 uppercase italic">
+                  Ends at {selectedSlot ? format(new Date(selectedSlot.getTime() + duration * 60 * 60 * 1000), 'HH:mm') : '--:--'}
+                </p>
               </div>
 
               <div className="flex items-center justify-between mb-8 p-4 bg-zinc-800 rounded-2xl">
@@ -238,9 +354,17 @@ export default function GroundCalendar() {
                 </button>
                 <button 
                   onClick={confirmBooking}
-                  className="flex-1 py-4 rounded-2xl bg-orange-500 text-white font-bold hover:bg-orange-600 transition-colors uppercase tracking-widest text-xs shadow-lg shadow-orange-950"
+                  disabled={!teamName.trim() || isSubmitting}
+                  className="flex-1 py-4 rounded-2xl bg-orange-500 text-black font-black hover:bg-orange-600 transition-all uppercase tracking-widest text-xs shadow-lg shadow-orange-950 disabled:opacity-50 disabled:grayscale flex items-center justify-center gap-2"
                 >
-                  Confirm Slot
+                  {isSubmitting ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <>
+                      <Check className="w-4 h-4" />
+                      Confirm Slot
+                    </>
+                  )}
                 </button>
               </div>
             </motion.div>
