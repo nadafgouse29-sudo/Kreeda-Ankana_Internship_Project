@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Kreeda-Ankana</string>
+    <string name="title_activity_main">Kreeda-Ankana</string>
+    <string name="package_name">com.kreedaankana.app</string>
+    <string name="custom_url_scheme">com.kreedaankana.app</string>
+</resources>
